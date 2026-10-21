@@ -19,6 +19,14 @@ DUK_INTERNAL duk_ret_t duk_bi_object_constructor(duk_hthread *thr) {
 
 	arg_mask = duk_get_type_mask(thr, 0);
 
+#if defined(DUK_RP_USE_BIGINT)
+	/* Rampart: Object(bigint) / new Object(bigint) -> BigInt wrapper object. */
+	if ((arg_mask & DUK_TYPE_MASK_OBJECT) && duk_rp_tval_is_bigint(duk_get_tval(thr, 0))) {
+		duk_rp_bigint_push_wrapper(thr, 0);
+		return 1;
+	}
+#endif
+
 	if (!duk_is_constructor_call(thr) && /* not a constructor call */
 	    ((arg_mask & (DUK_TYPE_MASK_NULL | DUK_TYPE_MASK_UNDEFINED)) == 0)) { /* and argument not null or undefined */
 		duk_to_object(thr, 0);

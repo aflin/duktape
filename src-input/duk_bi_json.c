@@ -2103,6 +2103,13 @@ DUK_LOCAL duk_bool_t duk__json_enc_value(duk_json_enc_ctx *js_ctx, duk_idx_t idx
 			 * value is NOT looked up like for e.g. String objects).
 			 */
 			DUK_ASSERT(h != NULL);
+#if defined(DUK_RP_USE_BIGINT)
+			/* Spec: a BigInt wrapper unwraps to its BigInt, which throws. */
+			if (DUK_UNLIKELY(duk_rp_bigint_wrapper_value(h) != NULL)) {
+				DUK_ERROR_TYPE(thr, "Do not know how to serialize a BigInt");
+				DUK_WO_NORETURN(return 0;);
+			}
+#endif
 			if (DUK_HOBJECT_IS_CALLABLE(h)) {
 #if defined(DUK_USE_JX) || defined(DUK_USE_JC)
 				if (js_ctx->flags & (DUK_JSON_FLAG_EXT_CUSTOM | DUK_JSON_FLAG_EXT_COMPATIBLE)) {
@@ -2348,7 +2355,8 @@ DUK_LOCAL duk_bool_t duk__json_stringify_fast_value(duk_json_enc_ctx *js_ctx, du
 #if defined(DUK_RP_USE_BIGINT)
 		/* Spec: JSON.stringify on a BigInt throws TypeError.  Detect
 		 * via class slot to avoid an extra prop lookup. */
-		if (DUK_UNLIKELY(duk_rp_tval_is_bigint(tv))) {
+		if (DUK_UNLIKELY(duk_rp_tval_is_bigint(tv) ||
+		                 duk_rp_bigint_wrapper_value(DUK_TVAL_GET_OBJECT(tv)) != NULL)) {
 			DUK_ERROR_TYPE(js_ctx->thr, "Do not know how to serialize a BigInt");
 			DUK_WO_NORETURN(return 0;);
 		}

@@ -73,6 +73,13 @@ DUK_INTERNAL duk_bool_t duk_js_toboolean(duk_tval *tv) {
 		return (DUK_HSTRING_GET_BYTELEN(h) > 0 ? 1 : 0);
 	}
 	case DUK_TAG_OBJECT: {
+#if defined(DUK_RP_USE_BIGINT)
+		/* Rampart: BigInt is an object here, but ToBoolean(0n) is false. */
+		duk_hobject *h = DUK_TVAL_GET_OBJECT(tv);
+		if (DUK_UNLIKELY(DUK_HOBJECT_GET_CLASS_NUMBER(h) == DUK_HOBJECT_CLASS_BIGINT)) {
+			return duk_rp_bigint_hobject_toboolean(h);
+		}
+#endif
 		return 1;
 	}
 	case DUK_TAG_BUFFER: {
@@ -963,6 +970,21 @@ DUK_INTERNAL duk_bool_t duk_js_compare_helper(duk_hthread *thr, duk_tval *tv_x, 
 	/* Note: reuse variables */
 	tv_x = DUK_GET_TVAL_NEGIDX(thr, -2);
 	tv_y = DUK_GET_TVAL_NEGIDX(thr, -1);
+
+#if defined(DUK_RP_USE_BIGINT)
+	/* Rampart: ToPrimitive may have produced a BigInt (e.g. from Object(1n)). */
+	if (DUK_UNLIKELY(duk_rp_tval_is_bigint(tv_x) || duk_rp_tval_is_bigint(tv_y))) {
+		int ord;
+		if (duk_rp_bigint_try_compare(thr, tv_x, tv_y, &ord)) {
+			duk_pop_2_unsafe(thr);
+			if (ord == 2) {
+				return 0;
+			}
+			if (ord < 0) return retval ^ 1;
+			return retval;
+		}
+	}
+#endif
 
 	if (DUK_TVAL_IS_STRING(tv_x) && DUK_TVAL_IS_STRING(tv_y)) {
 		duk_hstring *h1 = DUK_TVAL_GET_STRING(tv_x);

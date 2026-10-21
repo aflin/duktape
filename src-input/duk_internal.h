@@ -80,6 +80,11 @@
  * executor and duk_js_ops.c at the top of arith/bitwise/compare/
  * equals/unary paths to short-circuit BigInt cases. */
 DUK_INTERNAL_DECL duk_bool_t duk_rp_tval_is_bigint(duk_tval *tv);
+/* ToBoolean for a BigInt hobject (0n -> false); no thread needed. */
+DUK_INTERNAL_DECL duk_bool_t duk_rp_bigint_hobject_toboolean(duk_hobject *h);
+/* BigInt wrapper objects (Object(1n)): [[BigIntData]] lookup + creation. */
+DUK_INTERNAL_DECL duk_tval *duk_rp_bigint_wrapper_value(duk_hobject *h);
+DUK_INTERNAL_DECL void duk_rp_bigint_push_wrapper(duk_hthread *thr, duk_idx_t idx);
 /* Note: duk_rp_is_bigint, duk_rp_push_bigint_{from_i64,from_double,
  *   from_string,to_string}, and duk_rp_bigint_to_double are publicly
  *   declared in duktape.h (DUK_EXTERNAL_DECL) when DUK_RP_USE_BIGINT

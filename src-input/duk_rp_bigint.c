@@ -241,6 +241,9 @@
  * duktape's symbol/internal-key convention. */
 #define DUK_RP_BIGINT_KEY     "\xff" "_bn"
 #define DUK_RP_BIGINT_KEY_LEN (sizeof(DUK_RP_BIGINT_KEY) - 1)
+/* [[BigIntData]] slot of a BigInt wrapper object (Object(1n)). */
+#define DUK_RP_BIGINT_WRAP_KEY     "\xff" "_bnw"
+#define DUK_RP_BIGINT_WRAP_KEY_LEN (sizeof(DUK_RP_BIGINT_WRAP_KEY) - 1)
 
 /* ------------------------------------------------------------------ */
 /* mp_int lifecycle                                                    */
@@ -597,6 +600,56 @@ DUK_INTERNAL duk_bool_t duk_rp_tval_is_bigint(duk_tval *tv) {
     h = DUK_TVAL_GET_OBJECT(tv);
     if (h == NULL) return 0;
     return DUK_HOBJECT_GET_CLASS_NUMBER(h) == DUK_HOBJECT_CLASS_BIGINT;
+}
+
+/* Own hidden data property lookup without a thread/stack (for callers like
+ * duk_js_toboolean and the JSON fast path).  Returns NULL if absent. */
+#if defined(DUK_USE_HEAPPTR16)
+#error "duk__rp_own_hidden_tval assumes uncompressed heap pointers"
+#endif
+static duk_tval *duk__rp_own_hidden_tval(duk_hobject *h, const char *key, duk_size_t len) {
+    duk_uint_fast32_t i, n = DUK_HOBJECT_GET_ENEXT(h);
+    for (i = 0; i < n; i++) {
+        duk_hstring *k = DUK_HOBJECT_E_GET_KEY(NULL, h, i);
+        if (k == NULL || DUK_HSTRING_GET_BYTELEN(k) != len ||
+            duk_memcmp((const void *) DUK_HSTRING_GET_DATA(k), (const void *) key, len) != 0) {
+            continue;
+        }
+        if (DUK_HOBJECT_E_SLOT_IS_ACCESSOR(NULL, h, i)) {
+            return NULL;
+        }
+        return DUK_HOBJECT_E_GET_VALUE_TVAL_PTR(NULL, h, i);
+    }
+    return NULL;
+}
+
+/* ToBoolean(BigInt): false only for 0n. */
+DUK_INTERNAL duk_bool_t duk_rp_bigint_hobject_toboolean(duk_hobject *h) {
+    duk_tval *tv = duk__rp_own_hidden_tval(h, DUK_RP_BIGINT_KEY, DUK_RP_BIGINT_KEY_LEN);
+    if (tv != NULL && DUK_TVAL_IS_POINTER(tv) && DUK_TVAL_GET_POINTER(tv) != NULL) {
+        return mp_iszero((mp_int *) DUK_TVAL_GET_POINTER(tv)) == MP_YES ? 0 : 1;
+    }
+    return 1;
+}
+
+/* Returns the BigInt held in a wrapper's own [[BigIntData]] slot, or NULL
+ * if h is not a BigInt wrapper (Object(1n)). */
+DUK_INTERNAL duk_tval *duk_rp_bigint_wrapper_value(duk_hobject *h) {
+    duk_tval *tv = duk__rp_own_hidden_tval(h, DUK_RP_BIGINT_WRAP_KEY, DUK_RP_BIGINT_WRAP_KEY_LEN);
+    return (tv != NULL && duk_rp_tval_is_bigint(tv)) ? tv : NULL;
+}
+
+/* Object(bigint): push an ordinary object with [[Prototype]] BigInt.prototype
+ * and the BigInt in its [[BigIntData]] slot.  BigInts are objects in this
+ * fork, so a plain ToObject() would just return the value itself. */
+DUK_INTERNAL void duk_rp_bigint_push_wrapper(duk_hthread *thr, duk_idx_t idx) {
+    duk_context *ctx = (duk_context *) thr;
+    idx = duk_require_normalize_index(ctx, idx);
+    duk_push_object(ctx);
+    duk_get_prototype(ctx, idx);
+    duk_set_prototype(ctx, -2);
+    duk_dup(ctx, idx);
+    duk_put_prop_lstring(ctx, -2, DUK_RP_BIGINT_WRAP_KEY, DUK_RP_BIGINT_WRAP_KEY_LEN);
 }
 
 /* Read mp_int* from a BigInt tval.  Caller MUST have verified
@@ -1011,6 +1064,17 @@ DUK_INTERNAL duk_bool_t duk_rp_bigint_try_equals(duk_hthread *thr,
             duk_pop(ctx);
             return 1;
         }
+        if (DUK_TVAL_IS_OBJECT(tv_oth)) {
+            /* Spec: Object == BigInt -> ToPrimitive(Object) == BigInt.  Needed
+             * because BigInts are objects here, so the generic path would
+             * compare heap identity (Object(1n) == 1n must be true). */
+            duk_push_tval(ctx, tv_big);
+            duk_push_tval(ctx, tv_oth);
+            duk_to_primitive(ctx, -1, DUK_HINT_NONE);
+            *out_eq = duk_equals(ctx, -2, -1);
+            duk_pop_2(ctx);
+            return 1;
+        }
         coerced = duk__bigint_coerce_for_eq(ctx, tv_oth);
         if (coerced != NULL) {
             *out_eq = (mp_cmp(big, coerced) == MP_EQ);
@@ -1112,10 +1176,28 @@ static duk_ret_t duk__bigint_ctor(duk_context *ctx) {
     return 0;
 }
 
+/* Spec thisBigIntValue(this): push the BigInt itself, or the [[BigIntData]]
+ * of a wrapper object; TypeError otherwise. */
+static void duk__bigint_push_this_value(duk_context *ctx) {
+    duk_hobject *h;
+    duk_tval *tv;
+    duk_push_this(ctx);
+    if (duk_rp_is_bigint(ctx, -1)) {
+        return;
+    }
+    h = duk_get_hobject(ctx, -1);
+    if (h != NULL && (tv = duk_rp_bigint_wrapper_value(h)) != NULL) {
+        duk_push_tval(ctx, tv);
+        duk_remove(ctx, -2);
+        return;
+    }
+    RP_TYPE_THROW(ctx, "BigInt.prototype method called on non-BigInt");
+}
+
 /* Helper: resolve `this` to mp_int*, throw TypeError otherwise. */
 static mp_int *duk__bigint_this_mp(duk_context *ctx) {
     mp_int *bn;
-    duk_push_this(ctx);
+    duk__bigint_push_this_value(ctx);
     bn = duk__bigint_mp_peek(ctx, -1);
     if (bn == NULL) {
         RP_TYPE_THROW(ctx, "BigInt.prototype method called on non-BigInt");
@@ -1170,12 +1252,9 @@ static duk_ret_t duk__bigint_proto_toLocaleString(duk_context *ctx) {
     return duk__bigint_proto_toString(ctx);
 }
 
-/* BigInt.prototype.valueOf() — returns the BigInt itself. */
+/* BigInt.prototype.valueOf() — the BigInt itself, unwrapping Object(1n). */
 static duk_ret_t duk__bigint_proto_valueOf(duk_context *ctx) {
-    duk_push_this(ctx);
-    if (!duk_rp_is_bigint(ctx, -1)) {
-        RP_TYPE_THROW(ctx, "BigInt.prototype.valueOf called on non-BigInt");
-    }
+    duk__bigint_push_this_value(ctx);
     return 1;
 }
 
